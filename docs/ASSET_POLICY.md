@@ -1,36 +1,20 @@
 # Asset Policy (Card Images)
 
-This MCP package does not version card image binaries.
+This repository now bundles a card image snapshot in `card_images/`.
 
-## Why
+## Current Policy
 
-- Reduce repository size and clone time.
-- Keep MCP release assets focused on code, contracts, and docs.
-- Avoid syncing large binary updates in source control.
+1. Card image binaries are versioned under `card_images/`.
+2. File naming uses card definition IDs, for example `1101.webp`.
+3. Keep this directory flat (no nested folders) to simplify static serving and tooling.
 
-## Policy
+## Update Workflow
 
-1. Do not commit files under `packages/standalone/public/card_images/`.
-2. Users should fetch card images from the simulator project's image CDN/source.
-3. Image assets are treated as local runtime cache, not source artifacts.
+1. Prepare image files in a local source folder.
+2. Replace files in `card_images/`.
+3. Commit image updates together with any index/policy changes.
 
-## Recommended Workflow
+## Notes
 
-1. Clone project and install dependencies.
-2. Download images into `packages/standalone/public/card_images/`.
-3. Start standalone and MCP as usual.
-
-## Helper Scripts
-
-- `packages/mcp/scripts/download-card-images.sh`
-- `packages/mcp/scripts/download-card-images.ps1`
-
-Both scripts require:
-
-- a base image URL
-- an ID list file
-- an output directory
-
-Example output path:
-
-`packages/standalone/public/card_images`
+- Bundled assets increase repository size. Keep updates intentional.
+- Download helper scripts are still available in `scripts/` for rebuilding or refreshing the image snapshot.

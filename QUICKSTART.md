@@ -76,8 +76,12 @@ const createGame = (state?: GameState) => {
 
 ```bash
 cd packages/standalone
-bun run dev
+bun run dev --host 127.0.0.1 --port 3001
 ```
+
+说明：
+- 集成补丁会在 Standalone 中注册 `/api/mcp/*` bridge 接口。
+- 推荐固定使用 `127.0.0.1:3001`，便于本机 `standalone-mcp.ts` 直接连接。
 
 #### 步骤 2.5：构建卡牌索引（建议）
 
@@ -90,6 +94,13 @@ bun run build:card-index
 ```
 
 这样 AI 在调用卡牌相关工具时能拿到标准 `definitionId + 名称 + 效果 + contentHash`。
+
+#### 步骤 2.6：联机验收（推荐）
+
+在接入实际 MCP 客户端之前，建议先跑一次联机级验收：
+
+- 验收文档：`packages/mcp/docs/ACCEPTANCE.md`
+- 验收覆盖：`bridge API` 可用性、命令入队/出队闭环、MCP JSON-RPC 工具调用链
 
 #### 步骤 3：在 Cherry Studio 中配置 MCP
 
@@ -107,7 +118,7 @@ bun run build:card-index
 
 #### 步骤 4：开始对局
 
-1. 在浏览器中打开 Standalone 模拟器（通常是 `http://localhost:5173`）
+1. 在浏览器中打开 Standalone 模拟器（通常是 `http://127.0.0.1:3001`）
 2. 点击"开始对局"按钮
 3. 在 Cherry Studio 中，AI 会自动连接到 MCP 服务器
 4. 游戏开始后，AI 会收到游戏状态并开始决策

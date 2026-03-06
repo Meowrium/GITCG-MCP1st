@@ -13,8 +13,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-// StandaloneParent with MCP Integration
-// This file shows how to integrate MCP into the standalone simulator
+// StandaloneParent with MCP bridge integration
 
 import getData from "@gi-tcg/data";
 import {
@@ -30,33 +29,26 @@ import {
 
 import { createClient, StandaloneChessboard } from "@gi-tcg/web-ui-core";
 import "@gi-tcg/web-ui-core/style.css";
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { Show, createSignal, onCleanup, onMount } from "solid-js";
 import { DetailLogViewer } from "@gi-tcg/detail-log-viewer";
 import { DEFAULT_ASSETS_MANAGER } from "@gi-tcg/assets-manager";
-
-// MCP Integration imports
-import {
-  initMCP,
-  setupGameIntegration,
-} from "@gi-tcg/mcp";
 
 export interface StandaloneParentProps {
   logs?: GameStateLogEntry[];
   deck0: string;
   deck1: string;
   version: Version;
-  // MCP configuration
+  // MCP bridge configuration
   enableMCP?: boolean;
-  aiPlayerWho?: 0 | 1; // Which player is controlled by AI (0 = first, 1 = second)
+  aiPlayerWho?: 0 | 1;
 }
 
 const CHILD_WHO = 0;
 const PARENT_WHO = 1;
 
 export function StandaloneParentWithMCP(props: StandaloneParentProps) {
-  // Initialize MCP server
-  const mcpServer = initMCP();
-  
+  const MCP_API_BASE = "/api/mcp";
+
   const [uiIo, Chessboard] = createClient(1, {
     onGiveUp: () => {
       game?.giveUp(PARENT_WHO);
@@ -64,6 +56,106 @@ export function StandaloneParentWithMCP(props: StandaloneParentProps) {
   });
 
   const [popupWindow, setPopupWindow] = createSignal<Window | null>(null);
+
+  const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+  const postMcp = async (path: string, body: unknown): Promise<any> => {
+    const response = await fetch(`${MCP_API_BASE}/${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      throw new Error(`MCP endpoint failed (${path}): ${response.status}`);
+    }
+    return response.json();
+  };
+
+  const getMcp = async (path: string): Promise<any> => {
+    const response = await fetch(`${MCP_API_BASE}/${path}`);
+    if (!response.ok) {
+      throw new Error(`MCP endpoint failed (${path}): ${response.status}`);
+    }
+    return response.json();
+  };
+
+  const normalizeDeck = (rawDeck: any) => {
+    const rawCharacters = Array.isArray(rawDeck?.characters) ? rawDeck.characters : [];
+    const rawCards = Array.isArray(rawDeck?.cards) ? rawDeck.cards : [];
+    const characters = rawCharacters.map((item: any) => {
+      const definitionId =
+        (Number.isInteger(item?.definitionId) ? item.definitionId : undefined) ??
+        (Number.isInteger(item?.definition_id) ? item.definition_id : undefined) ??
+        (Number.isInteger(item) ? item : -1);
+      return {
+        definition_id: definitionId,
+        name: null,
+      };
+    });
+    const cards = rawCards.map((item: any) => {
+      const definitionId =
+        (Number.isInteger(item?.definitionId) ? item.definitionId : undefined) ??
+        (Number.isInteger(item?.definition_id) ? item.definition_id : undefined) ??
+        (Number.isInteger(item) ? item : -1);
+      return {
+        definition_id: definitionId,
+        name: null,
+        count: Number.isInteger(item?.count) ? item.count : 1,
+      };
+    });
+    return {
+      characters,
+      cards,
+      total_cards: cards.reduce((acc: number, card: any) => acc + (card.count ?? 0), 0),
+    };
+  };
+
+  const aiPlayerWho: 0 | 1 = props.aiPlayerWho === 1 ? 1 : 0;
+  let deckInfo: unknown = null;
+
+  const buildPendingMethod = (request: any): string | null => {
+    const method = request?.$case;
+    switch (method) {
+      case "action":
+      case "chooseActive":
+      case "rerollDice":
+      case "switchHands":
+      case "selectCard":
+        return method;
+      default:
+        return null;
+    }
+  };
+
+  const mapRpcPayload = (method: string, payload: any): any => {
+    switch (method) {
+      case "action":
+        return {
+          chosenActionIndex: Number.isInteger(payload?.chosenActionIndex) ? payload.chosenActionIndex : 0,
+          usedDice: Array.isArray(payload?.usedDice) ? payload.usedDice : [],
+        };
+      case "chooseActive":
+        return {
+          activeCharacterId: Number.isInteger(payload?.activeCharacterId) ? payload.activeCharacterId : -1,
+        };
+      case "rerollDice":
+        return {
+          diceToReroll: Array.isArray(payload?.diceToReroll) ? payload.diceToReroll : [],
+        };
+      case "switchHands":
+        return {
+          removedHandIds: Array.isArray(payload?.removedHandIds) ? payload.removedHandIds : [],
+        };
+      case "selectCard":
+        return {
+          selectedDefinitionId: Number.isInteger(payload?.selectedDefinitionId)
+            ? payload.selectedDefinitionId
+            : -1,
+        };
+      default:
+        return payload;
+    }
+  };
 
   const showPopup = async () => {
     if (popupWindow() !== null) {
@@ -178,8 +270,76 @@ export function StandaloneParentWithMCP(props: StandaloneParentProps) {
   };
 
   let game: Game | null = null;
-  let aiPlayerIO: any = null;
-  let stateListener: any = null;
+  let pollToken = 0;
+
+  const syncBridge = async (
+    state: GameState,
+    canResume: boolean,
+    pendingRequest: unknown | null,
+  ): Promise<void> => {
+    const pendingMethod = buildPendingMethod(pendingRequest as any);
+    await postMcp("sync", {
+      snapshot: {
+        aiPlayerWho,
+        hasPendingRpc: !!pendingMethod,
+        pendingMethod,
+        pendingRequest,
+        gamePhase: String((state as any)?.phase ?? "unknown"),
+        currentPlayer: Number.isInteger((state as any)?.currentTurn)
+          ? (state as any).currentTurn
+          : -1,
+        round: Number.isInteger((state as any)?.roundNumber)
+          ? (state as any).roundNumber
+          : 0,
+        state,
+        screen: exposeState(aiPlayerWho, state),
+        deckInfo,
+        canResume,
+      },
+    });
+  };
+
+  const aiIo: CancellablePlayerIO = {
+    notify: () => {},
+    rpc: async (request: any): Promise<any> => {
+      if (!game) {
+        throw new Error("Game not initialized");
+      }
+      const method = buildPendingMethod(request);
+      if (!method) {
+        throw new Error(`Unsupported RPC request: ${String(request?.$case ?? "unknown")}`);
+      }
+
+      const myToken = ++pollToken;
+      await syncBridge(game.state, true, request);
+
+      while (myToken === pollToken) {
+        const next = await getMcp("next-command").catch(() => ({ command: null }));
+        const command = next?.command;
+        if (!command) {
+          await sleep(150);
+          continue;
+        }
+        if (command.method !== method) {
+          await sleep(50);
+          continue;
+        }
+
+        const responsePayload = mapRpcPayload(method, command.payload);
+        await postMcp("command-result", {
+          id: command.id,
+          success: true,
+        }).catch(() => undefined);
+
+        return responsePayload;
+      }
+
+      throw new Error("RPC cancelled");
+    },
+    cancelRpc: () => {
+      pollToken += 1;
+    },
+  };
 
   const pause = async (
     state: GameState,
@@ -189,9 +349,10 @@ export function StandaloneParentWithMCP(props: StandaloneParentProps) {
     if (game !== null) {
       setStateLog((logs) => [...logs, { state, canResume }]);
     }
-    // Notify MCP state listener
-    if (stateListener) {
-      stateListener.onPause(state, mutations as any, canResume);
+    if (props.enableMCP) {
+      await syncBridge(state, canResume, null).catch((e) => {
+        console.warn("MCP sync failed:", e);
+      });
     }
   };
 
@@ -216,32 +377,20 @@ export function StandaloneParentWithMCP(props: StandaloneParentProps) {
         versionBehavior: props.version,
       });
     }
-    const game = new Game(state);
-    game.onPause = pause;
-    
-    // MCP Integration
+    const currentGame = new Game(state);
+    currentGame.onPause = pause;
+
     const enableMCP = props.enableMCP ?? false;
-    const aiPlayerWho = props.aiPlayerWho ?? 0;
-    
     if (enableMCP) {
-      // Set up MCP integration
-      const integration = setupGameIntegration(game, aiPlayerWho);
-      aiPlayerIO = integration.aiPlayerIO;
-      stateListener = integration.stateListener;
-      
-      // Assign AI IO to the specified player
-      game.players[aiPlayerWho].io = aiPlayerIO;
-      // Assign UI IO to the other player
-      game.players[1 - aiPlayerWho].io = aiPlayerWho === 0 ? uiIo : childIo;
-      
-      console.log(`MCP enabled: Player ${aiPlayerWho} is AI-controlled`);
+      currentGame.players[aiPlayerWho].io = aiIo;
+      currentGame.players[1 - aiPlayerWho].io = aiPlayerWho === 0 ? uiIo : childIo;
+      console.log(`MCP bridge enabled: Player ${aiPlayerWho} is AI-controlled`);
     } else {
-      // Original behavior: Player 0 in popup, Player 1 in main window
-      game.players[0].io = childIo;
-      game.players[1].io = uiIo;
+      currentGame.players[0].io = childIo;
+      currentGame.players[1].io = uiIo;
     }
-    
-    return game;
+
+    return currentGame;
   };
 
   const startGame = async () => {
@@ -298,6 +447,12 @@ export function StandaloneParentWithMCP(props: StandaloneParentProps) {
   };
 
   onMount(() => {
+    const decodedDeck0 = DEFAULT_ASSETS_MANAGER.decode(props.deck0);
+    const decodedDeck1 = DEFAULT_ASSETS_MANAGER.decode(props.deck1);
+    deckInfo = {
+      players: [normalizeDeck(decodedDeck0), normalizeDeck(decodedDeck1)],
+    };
+
     window.addEventListener("beforeunload", () => {
       popupWindow()?.close();
     });
@@ -311,6 +466,7 @@ export function StandaloneParentWithMCP(props: StandaloneParentProps) {
     }
   });
   onCleanup(() => {
+    postMcp("disconnect", {}).catch(() => undefined);
     window.removeEventListener("message", childGiveUpHandler);
   });
 

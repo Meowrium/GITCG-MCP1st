@@ -20,6 +20,7 @@
 - 补丁目录说明：`patches/README.md`
 - Skills 发布指南：`../../../.opencode/skills/README.md`
 - 图片资源策略：`docs/ASSET_POLICY.md`
+- 联机验收清单：`docs/ACCEPTANCE.md`
 
 ## 项目结构
 

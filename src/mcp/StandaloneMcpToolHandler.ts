@@ -28,8 +28,13 @@ import {
   createInputSchema,
   createProperty,
 } from "./MCPProtocol";
-import { StandaloneMcpClient, getStandaloneMcpClient } from "../StandaloneMcpClient";
+import {
+  StandaloneMcpClient,
+  getStandaloneMcpClient,
+  type StandaloneRpcResponse,
+} from "../StandaloneMcpClient";
 import { CardIndexStore } from "../card-index/CardIndexStore";
+import { GameStateSerializer } from "../GameStateSerializer";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -420,6 +425,51 @@ export class StandaloneMcpToolHandler {
     return null;
   }
 
+  private readRemoteErrorMessage(payload: unknown): string | null {
+    if (typeof payload !== "object" || payload === null) {
+      return null;
+    }
+    const maybeError = (payload as { error?: unknown }).error;
+    return typeof maybeError === "string" && maybeError.trim().length > 0 ? maybeError : null;
+  }
+
+  private assertNoRemoteError(payload: unknown, context: string): { ok: true } | { ok: false; result: { content: Array<{ type: string; text: string }>; isError?: boolean } } {
+    const errorMessage = this.readRemoteErrorMessage(payload);
+    if (!errorMessage) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      result: this.buildStructuredError(
+        "REMOTE_STATE_UNAVAILABLE",
+        `${context}: ${errorMessage}`,
+        "Call standalone_ping/get_game_status and retry when game is initialized.",
+      ),
+    };
+  }
+
+  private wrapRpcSubmitResult(
+    result: StandaloneRpcResponse,
+    expectedMethod: string,
+  ) {
+    if (result?.success === true) {
+      return buildToolCallResultJson(result);
+    }
+    return this.buildStructuredError(
+      typeof result?.errorCode === "string" ? result.errorCode : "RPC_SUBMIT_REJECTED",
+      typeof result?.error === "string"
+        ? result.error
+        : typeof result?.message === "string"
+          ? result.message
+          : `Failed to submit ${expectedMethod} command`,
+      "Call get_available_commands and re-submit only when pending_method matches.",
+      {
+        expected_method: expectedMethod,
+        rpc_result: result ?? null,
+      },
+    );
+  }
+
   /**
    * Get tool definitions for standalone game control
    */
@@ -474,6 +524,38 @@ export class StandaloneMcpToolHandler {
         "get_player0_deck",
         "Get initial deck list for player 0",
         createInputSchema({})
+      )
+    );
+
+    tools.push(
+      createToolDefinition(
+        "get_character_info",
+        "Get detailed character information",
+        createInputSchema(
+          {
+            character_id: createProperty(
+              "integer",
+              "Character ID to query (supports definition_id / entity_id / share_id)"
+            ),
+          },
+          ["character_id"]
+        )
+      )
+    );
+
+    tools.push(
+      createToolDefinition(
+        "get_card_info",
+        "Get detailed card information",
+        createInputSchema(
+          {
+            card_id: createProperty(
+              "integer",
+              "Card ID to query (supports definition_id / entity_id / share_id)"
+            ),
+          },
+          ["card_id"]
+        )
       )
     );
 
@@ -770,6 +852,10 @@ export class StandaloneMcpToolHandler {
             return buildToolCallResult("Opponent deck access is disabled", true);
           }
           return await this.executeGetPlayerDeck(1);
+        case "get_character_info":
+          return await this.executeGetCharacterInfo(args);
+        case "get_card_info":
+          return await this.executeGetCardInfo(args);
         case "create_opening_plan_v1":
           return await this.executeCreateOpeningPlanV1(args);
         case "list_cards":
@@ -817,6 +903,10 @@ export class StandaloneMcpToolHandler {
   private async executeGetGameState() {
     try {
       const state = await this.client.getGameState();
+      const remoteState = this.assertNoRemoteError(state, "Failed to get game state");
+      if (!remoteState.ok) {
+        return remoteState.result;
+      }
       return buildToolCallResultJson(state);
     } catch (e) {
       const error = e as Error;
@@ -828,6 +918,10 @@ export class StandaloneMcpToolHandler {
   private async executeGetScreenState() {
     try {
       const state = await this.client.getScreenState();
+      const remoteState = this.assertNoRemoteError(state, "Failed to get screen state");
+      if (!remoteState.ok) {
+        return remoteState.result;
+      }
       return buildToolCallResultJson(state);
     } catch (e) {
       const error = e as Error;
@@ -883,11 +977,59 @@ export class StandaloneMcpToolHandler {
   private async executeGetPlayerDeck(who: 0 | 1) {
     try {
       const deckInfo = who === 0 ? await this.client.getDeck0() : await this.client.getDeck1();
+      const remoteState = this.assertNoRemoteError(deckInfo, `Failed to get player ${who} deck`);
+      if (!remoteState.ok) {
+        return remoteState.result;
+      }
       return buildToolCallResultJson(deckInfo);
     } catch (e) {
       const error = e as Error;
       return buildToolCallResult(`Failed to get deck info: ${error.message}`, true);
     }
+  }
+
+  private async executeGetCharacterInfo(args: Record<string, unknown>) {
+    const characterId = args.character_id;
+    if (!Number.isInteger(characterId)) {
+      return buildToolCallResult("Invalid character_id: must be an integer", true);
+    }
+
+    const state = await this.client.getGameState().catch(() => null);
+    const remoteState = this.assertNoRemoteError(state, "Failed to get character info");
+    if (!remoteState.ok) {
+      return remoteState.result;
+    }
+    if (!state) {
+      return buildToolCallResult("Game state is unavailable", true);
+    }
+
+    const info = await GameStateSerializer.getCharacterInfo(state as any, characterId as number);
+    if (!info) {
+      return buildToolCallResult("Character not found", true);
+    }
+    return buildToolCallResultJson(info);
+  }
+
+  private async executeGetCardInfo(args: Record<string, unknown>) {
+    const cardId = args.card_id;
+    if (!Number.isInteger(cardId)) {
+      return buildToolCallResult("Invalid card_id: must be an integer", true);
+    }
+
+    const state = await this.client.getGameState().catch(() => null);
+    const remoteState = this.assertNoRemoteError(state, "Failed to get card info");
+    if (!remoteState.ok) {
+      return remoteState.result;
+    }
+    if (!state) {
+      return buildToolCallResult("Game state is unavailable", true);
+    }
+
+    const info = await GameStateSerializer.getCardInfo(state as any, cardId as number);
+    if (!info) {
+      return buildToolCallResult("Card not found", true);
+    }
+    return buildToolCallResultJson(info);
   }
 
   private async executeCreateOpeningPlanV1(args: Record<string, unknown>) {
@@ -1155,6 +1297,9 @@ export class StandaloneMcpToolHandler {
       usedDice,
       this.buildCommandContext(guard.status, "action"),
     );
+    if (result?.success !== true) {
+      return this.wrapRpcSubmitResult(result, "action");
+    }
     console.error(
       `[StandaloneMcpToolHandler] ACTION_SUBMIT session=${this.resolveSessionId()} action_index=${actionIndex} used_dice=${JSON.stringify(usedDice)}`,
     );
@@ -1241,7 +1386,7 @@ export class StandaloneMcpToolHandler {
       characterId as number,
       this.buildCommandContext(guard.status, "chooseActive"),
     );
-    return buildToolCallResultJson(result);
+    return this.wrapRpcSubmitResult(result, "chooseActive");
   }
 
   private async executeRerollDice(args: Record<string, unknown>) {
@@ -1268,7 +1413,7 @@ export class StandaloneMcpToolHandler {
       diceToReroll,
       this.buildCommandContext(guard.status, "rerollDice"),
     );
-    return buildToolCallResultJson(result);
+    return this.wrapRpcSubmitResult(result, "rerollDice");
   }
 
   private async executeSwitchHands(args: Record<string, unknown>) {
@@ -1302,7 +1447,7 @@ export class StandaloneMcpToolHandler {
       removedHandIds,
       this.buildCommandContext(guard.status, "switchHands"),
     );
-    return buildToolCallResultJson(result);
+    return this.wrapRpcSubmitResult(result, "switchHands");
   }
 
   private async executeSelectCard(args: Record<string, unknown>) {
@@ -1330,6 +1475,6 @@ export class StandaloneMcpToolHandler {
       selectedDefinitionId as number,
       this.buildCommandContext(guard.status, "selectCard"),
     );
-    return buildToolCallResultJson(result);
+    return this.wrapRpcSubmitResult(result, "selectCard");
   }
 }

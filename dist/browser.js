@@ -1,0 +1,2 @@
+import{a as e,b as t,c as r,d as a,e as n,f as o}from"./chunk-2FR2XR7P.js";export{e as AIClientPlayerIO,t as GameStateListener,r as GameStateSerializer,a as StandaloneMcpClient,n as getStandaloneMcpClient,o as resetStandaloneMcpClient};
+//# sourceMappingURL=browser.js.map

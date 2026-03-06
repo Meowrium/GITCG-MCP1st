@@ -1,0 +1,2 @@
+import{a as o,b as a}from"../chunk-AL7WRKTH.js";async function e(){let t=o(),n=await a(t);console.log(`card index built: ${t}, total=${n.total}, warnings=${n.warnings.length}`)}e().catch(t=>{console.error(t),process.exit(1)});
+//# sourceMappingURL=buildCardIndex.js.map

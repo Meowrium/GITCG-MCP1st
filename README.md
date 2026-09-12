@@ -1,6 +1,6 @@
 > [!WARNING]
 > **本仓库已作废（deprecated，2026-09）。** 第一代 MCP 实现已由新仓库取代：
-> **[Meowrium/genius-invokation @ mcp-v2](https://github.com/Meowrium/genius-invokation/tree/mcp-v2)** —— 基于上游 `piovium/genius-invokation` 的 `main`叠加当前 MCP 实现，含**交互式**（`.opencode/start-p0.ps1` / `start-p1.ps1` / `start-both.ps1` + standalone 客户端）与**无头批跑**（`start-both-headless.ps1` / `run-batch-llm.ps1`）两种对局模式，并可 `git merge upstream/main` 持续同步上游。
+> **[Meowrium/genius-invokation @ mcp-v2](https://github.com/Meowrium/genius-invokation/tree/mcp-v2)** —— 基于上游 `piovium/genius-invokation` 的 `main` 叠加当前 MCP 实现，含**交互式**（`.opencode/start-p0.ps1` / `start-p1.ps1` / `start-both.ps1` + standalone 客户端）与**无头批跑**（`start-both-headless.ps1` / `run-batch-llm.ps1`）两种对局模式，并可 `git merge upstream/main` 持续同步上游。
 >
 > 本仓库仅作历史存档，**不再更新**；下方文档为第一代内容，仅供追溯。
 
